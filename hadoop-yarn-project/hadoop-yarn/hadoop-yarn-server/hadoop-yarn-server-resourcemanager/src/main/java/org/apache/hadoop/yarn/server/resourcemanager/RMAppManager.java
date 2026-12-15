@@ -108,6 +108,23 @@ public class RMAppManager implements EventHandler<RMAppManagerEvent>,
   protected int completedAppsInStateStore = 0;
   private LinkedList<ApplicationId> completedApps = new LinkedList<>();
 
+  /**
+   * The maximum number of completed applications removed from the state
+   * store or from memory in a single check. Removing completed applications
+   * performs synchronous state store I/O (e.g. ZooKeeper deletes) and logs
+   * on the ResourceManager event dispatcher thread. When a large backlog has
+   * accumulated (e.g. after a ResourceManager restart with a bloated state
+   * store), removing everything in a single pass can stall the dispatcher
+   * thread for a long time and starve other events such as node manager
+   * registrations and heartbeats. Removals beyond this limit are deferred
+   * to subsequent checks, which are driven by application completion events.
+   */
+  @VisibleForTesting
+  static final int DEFAULT_MAX_COMPLETED_APPS_REMOVED_PER_CHECK = 1000;
+  @VisibleForTesting
+  int maxCompletedAppsRemovedPerCheck =
+      DEFAULT_MAX_COMPLETED_APPS_REMOVED_PER_CHECK;
+
   private final RMContext rmContext;
   private final ApplicationMasterService masterService;
   private final YarnScheduler scheduler;
@@ -343,29 +360,56 @@ public class RMAppManager implements EventHandler<RMAppManagerEvent>,
    */
   protected synchronized void checkAppNumCompletedLimit() {
     // check apps kept in state store.
-    while (completedAppsInStateStore > this.maxCompletedAppsInStateStore) {
+    int numRemovedFromStateStore = 0;
+    while (completedAppsInStateStore > this.maxCompletedAppsInStateStore
+        && numRemovedFromStateStore < this.maxCompletedAppsRemovedPerCheck) {
       ApplicationId removeId =
           completedApps.get(completedApps.size() - completedAppsInStateStore);
       RMApp removeApp = rmContext.getRMApps().get(removeId);
-      LOG.info("Max number of completed apps kept in state store met:"
-          + " maxCompletedAppsInStateStore = " + maxCompletedAppsInStateStore
-          + ", removing app " + removeApp.getApplicationId()
-          + " from state store.");
       rmContext.getStateStore().removeApplication(removeApp);
       removeApplicationIdFromStateStore(removeId);
       completedAppsInStateStore--;
+      numRemovedFromStateStore++;
+    }
+    if (numRemovedFromStateStore > 0) {
+      LOG.info("Max number of completed apps kept in state store met:"
+          + " maxCompletedAppsInStateStore = " + maxCompletedAppsInStateStore
+          + ", removed " + numRemovedFromStateStore
+          + " completed applications from state store, "
+          + completedAppsInStateStore
+          + " completed applications in state store now.");
+    }
+    if (completedAppsInStateStore > this.maxCompletedAppsInStateStore) {
+      LOG.warn("There are still " + (completedAppsInStateStore
+          - this.maxCompletedAppsInStateStore)
+          + " completed applications to be removed from state store,"
+          + " they will be removed on subsequent application"
+          + " completion events.");
     }
 
     // check apps kept in memory.
-    while (completedApps.size() > this.maxCompletedAppsInMemory) {
+    int numRemovedFromMemory = 0;
+    while (completedApps.size() > this.maxCompletedAppsInMemory
+        && numRemovedFromMemory < this.maxCompletedAppsRemovedPerCheck) {
       ApplicationId removeId = completedApps.remove();
-      LOG.info("Application should be expired, max number of completed apps"
-          + " kept in memory met: maxCompletedAppsInMemory = "
-          + this.maxCompletedAppsInMemory + ", removing app " + removeId
-          + " from memory: ");
       rmContext.getRMApps().remove(removeId);
       removeApplicationIdFromStateStore(removeId);
       this.applicationACLsManager.removeApplication(removeId);
+      numRemovedFromMemory++;
+    }
+    if (numRemovedFromMemory > 0) {
+      LOG.info("Max number of completed apps kept in memory met:"
+          + " maxCompletedAppsInMemory = " + this.maxCompletedAppsInMemory
+          + ", removed " + numRemovedFromMemory
+          + " completed applications from memory, "
+          + completedApps.size() + " completed applications in memory now.");
+    }
+    if (completedApps.size() > this.maxCompletedAppsInMemory) {
+      LOG.warn("There are still " + (completedApps.size()
+          - this.maxCompletedAppsInMemory)
+          + " completed applications to be removed from memory,"
+          + " they will be removed on subsequent application"
+          + " completion events.");
     }
   }
 

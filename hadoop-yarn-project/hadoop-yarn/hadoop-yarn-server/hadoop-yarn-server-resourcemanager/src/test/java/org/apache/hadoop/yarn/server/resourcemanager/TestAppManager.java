@@ -1179,6 +1179,42 @@ public class TestAppManager extends AppManagerTestBase{
   }
 
   @Test
+  public void testRMAppRetireInBatches() throws Exception {
+    long now = System.currentTimeMillis();
+
+    RMContext rmContext = mockRMContext(10, now - 20000);
+    Configuration conf = new YarnConfiguration();
+    conf.setInt(YarnConfiguration.RM_STATE_STORE_MAX_COMPLETED_APPLICATIONS, 3);
+    conf.setInt(YarnConfiguration.RM_MAX_COMPLETED_APPLICATIONS, 3);
+    TestRMAppManager appMonitor = new TestRMAppManager(rmContext, conf);
+    // Use a small batch size so that removal spans multiple checks.
+    appMonitor.maxCompletedAppsRemovedPerCheck = 2;
+
+    assertEquals(10, rmContext.getRMApps().size(),
+        "Number of apps incorrect before");
+
+    // add them to completed apps list
+    addToCompletedApps(appMonitor, rmContext);
+
+    // First check should remove at most maxCompletedAppsRemovedPerCheck
+    // applications from the state store and from memory respectively.
+    appMonitor.checkAppNumCompletedLimit();
+    verify(rmContext.getStateStore(), times(2)).removeApplication(
+        isA(RMApp.class));
+
+    // Subsequent checks continue to remove the remaining applications.
+    for (int i = 0; i < 3; i++) {
+      appMonitor.checkAppNumCompletedLimit();
+    }
+    verify(rmContext.getStateStore(), times(7)).removeApplication(
+        isA(RMApp.class));
+    assertEquals(3, rmContext.getRMApps().size(),
+        "Number of apps incorrect after # completed check");
+    assertEquals(3, appMonitor.getCompletedAppsListSize(),
+        "Number of completed apps incorrect after check");
+  }
+
+  @Test
   public void testRMAppRetireSomeDifferentStates() throws Exception {
     long now = System.currentTimeMillis();
 
